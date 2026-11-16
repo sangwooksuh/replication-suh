@@ -1,0 +1,870 @@
+---
+title: "The Effect of the GDPR on Online Tracking"
+author: "Sangwook Suh"
+date: "STAT 5200: Replication Project"
+knit: >
+  (function(inputFile, encoding) {
+    rmarkdown::render(inputFile, encoding = encoding,
+      output_file = "report.pdf",
+      output_dir = file.path(dirname(normalizePath(inputFile)),
+                             "..", "report"))
+  })
+output:
+  pdf_document:
+    latex_engine: pdflatex
+    keep_tex: false
+    number_sections: false
+fontsize: 11pt
+geometry: margin=1in
+header-includes:
+  - \usepackage{float}
+  - \usepackage{booktabs}
+  - \AtBeginDocument{\RecustomVerbatimEnvironment{Highlighting}{Verbatim}{commandchars=\\\{\},fontsize=\footnotesize}}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = TRUE,
+                     comment = NA, fig.pos = "H", fig.align = "center",
+                     out.width = "100%", dev = "pdf")
+options(width = 78, digits = 4, knitr.table.format = "latex")
+dir.create("../output", showWarnings = FALSE)
+```
+
+## 1. Research question and scope
+
+Online trackers allow publishers to monitor users' behavior, provide services, and display advertising. They also raise concerns about how personal information is collected and shared. Miller, Lukic, and Skiera (2026) study whether the General Data Protection Regulation (GDPR) reduced online tracking by comparing EU and non-EU publishers before and after its implementation.
+
+I replicate Table 9 and Figure 5. Table 9 estimates the effect on the total number of trackers. Figure 5 examines whether the effect differs by tracker purpose, necessity, personal-data practices, publisher type, and tracker-provider size. I also calculate the before/after group means and plot monthly trends to describe the comparison. I also examine parallel trends using the monthly event-study specification (Figure 8 in the authors' script) and investigate potential spillovers using the location-specific comparisons in Table 19. Other appendix robustness analyses remain outside the scope.
+
+The implementation follows the lab examples: first compute descriptive quantities, then estimate OLS and work through its standard error, and finally repeat the same calculation for the different outcomes and subsamples. Estimation uses base R. The authors' scripts serve as a reference for the specification and inference settings; they are not sourced or executed by this report.
+
+## 2. Data and sample
+
+I use the authors' prepared balanced panel, `global_sites_trackers_panel_balanced.rds`. It follows 294 publishers for 32 months, from May 2017 through December 2019. WhoTracks.me supplies tracker information. SimilarWeb traffic shares help classify publishers as EU or non-EU, and Evidon information classifies trackers by their personal-data collection and sharing practices.
+
+This is a replication from processed data. The authors first balance the global and EU/US samples, retain their intersection of 354 publishers, and remove 60 control publishers based on pre-treatment trends. The released analysis code begins with the resulting panel; it does not implement the complete selection rule. I retain the supplied sample and classifications.
+
+```{r load-data}
+# Load the prepared publisher-month panel.
+gdpr = as.data.frame(readRDS(
+  "../data/global_sites_trackers_panel_balanced.rds"))
+gdpr = gdpr[order(gdpr$site_id, gdpr$period_id), ]
+
+# Use short variable names for the main specification.
+gdpr$treated = as.numeric(as.character(
+  gdpr$is_treated_target_audience))
+gdpr$post = as.numeric(as.character(gdpr$post_GDPR))
+gdpr$did = gdpr$treated * gdpr$post
+gdpr$date = as.Date(paste0(gdpr$ym, "-01"))
+
+N = nrow(gdpr)
+J = length(unique(gdpr$site_id))
+T_periods = length(unique(gdpr$period_id))
+c(observations = N, publishers = J, months = T_periods)
+```
+
+An EU publisher has an EU country-code top-level domain or a majority EU audience according to the authors' traffic classification. The treatment indicator is already supplied. `post` equals one starting in May 2018, giving 12 pre-treatment and 20 post-treatment months.
+
+```{r check-panel}
+# Verify a complete panel with one observation per publisher-month.
+stopifnot(N == 9408, J == 294, T_periods == 32)
+stopifnot(!anyDuplicated(gdpr[c("site_id", "period_id")]))
+stopifnot(all(table(gdpr$site_id) == 32))
+stopifnot(all(table(gdpr$period_id) == 294))
+stopifnot(all(gdpr$post == as.integer(gdpr$date >= "2018-05-01")))
+stopifnot(all(tapply(gdpr$treated, gdpr$site_id,
+                    function(x) length(unique(x))) == 1))
+
+publishers = gdpr[!duplicated(gdpr$site_id), ]
+table(publishers$treated)
+```
+
+There are 67 treated publishers and 227 controls. The following four means establish the descriptive difference-in-differences comparison.
+
+```{r group-means}
+# Separate the four treatment-period cells.
+eu_before = gdpr[gdpr$treated == 1 & gdpr$post == 0, ]
+eu_after = gdpr[gdpr$treated == 1 & gdpr$post == 1, ]
+non_eu_before = gdpr[gdpr$treated == 0 & gdpr$post == 0, ]
+non_eu_after = gdpr[gdpr$treated == 0 & gdpr$post == 1, ]
+
+mean_eu_before = mean(eu_before$n_trackers)
+mean_eu_after = mean(eu_after$n_trackers)
+mean_non_eu_before = mean(non_eu_before$n_trackers)
+mean_non_eu_after = mean(non_eu_after$n_trackers)
+
+descriptives = data.frame(
+  Group = c("EU", "EU", "Non-EU", "Non-EU"),
+  Period = c("Before", "After", "Before", "After"),
+  N = c(nrow(eu_before), nrow(eu_after),
+        nrow(non_eu_before), nrow(non_eu_after)),
+  Mean = c(mean_eu_before, mean_eu_after,
+           mean_non_eu_before, mean_non_eu_after),
+  SD = c(sd(eu_before$n_trackers), sd(eu_after$n_trackers),
+         sd(non_eu_before$n_trackers), sd(non_eu_after$n_trackers)))
+knitr::kable(descriptives, digits = 3, booktabs = TRUE)
+```
+
+```{r mean-did}
+change_eu = mean_eu_after - mean_eu_before
+change_non_eu = mean_non_eu_after - mean_non_eu_before
+did_means = change_eu - change_non_eu
+
+# Counterfactual EU mean: its initial level plus the control change.
+counterfactual = mean_eu_before + change_non_eu
+percent_effect = 100 * did_means / counterfactual
+c(EU_change = change_eu, control_change = change_non_eu,
+  DiD = did_means, counterfactual = counterfactual,
+  percent_effect = percent_effect)
+```
+
+Tracking increased in both groups, but increased less among EU publishers. The difference is `r sprintf("%.3f", did_means)` trackers. Relative to the counterfactual of `r sprintf("%.3f", counterfactual)` trackers, this is a `r sprintf("%.2f", abs(percent_effect))`% reduction. The denominator is the counterfactual post-GDPR mean, rather than the EU pre-GDPR mean.
+
+```{r monthly-trends, fig.height=3.2}
+monthly = aggregate(n_trackers ~ date + treated, data = gdpr,
+                    FUN = mean)
+monthly_eu = monthly[monthly$treated == 1, ]
+monthly_non_eu = monthly[monthly$treated == 0, ]
+
+plot(monthly_eu$date, monthly_eu$n_trackers, type = "l",
+     col = "#B45F06", lwd = 2, ylim = c(0, 35),
+     xlab = "Month", ylab = "Mean number of trackers", bty = "l")
+lines(monthly_non_eu$date, monthly_non_eu$n_trackers,
+      col = "#2878A0", lwd = 2, lty = 2)
+abline(v = as.Date("2018-05-01"), lty = 3)
+legend("topleft", c("EU", "Non-EU", "May 2018"),
+       col = c("#B45F06", "#2878A0", "black"),
+       lty = c(1, 2, 3), lwd = c(2, 2, 1), bty = "n")
+```
+
+## 3. Table 9: The effect on total trackers
+
+The main specification is
+
+$$
+Trackers_{it} = \alpha_i + \lambda_t
+  + \delta(EU_i \times Post_t) + u_{it}.
+$$
+
+Publisher fixed effects account for time-invariant differences between publishers, and month fixed effects account for common monthly shocks. The treatment and post indicators themselves are absorbed by these fixed effects. The coefficient of interest is $\delta$.
+
+A causal interpretation requires parallel trends: without GDPR, the treated-control gap would have remained stable. It also requires the control publishers to provide an unaffected comparison. Non-EU publishers adopting similar privacy practices could violate this condition. The monthly plot describes trends in the already selected sample; it does not establish either assumption.
+
+### OLS with publisher and month indicators
+
+```{r baseline-lm}
+model1 = lm(n_trackers ~ did + factor(site_id) + factor(period_id),
+            data = gdpr)
+b_lm = coef(model1)["did"]
+r_squared = summary(model1)$r.squared
+c(estimate = unname(b_lm), R_squared = r_squared)
+```
+
+The usual `lm` standard errors assume uncorrelated errors with constant variance. The paper instead clusters by publisher and month. I calculate that standard error below.
+
+### Removing the fixed effects and calculating OLS manually
+
+For a balanced panel, remove publisher and month means and add the overall mean:
+
+$$
+\widetilde y_{it} = y_{it} - \bar y_i - \bar y_t + \bar y,
+\qquad
+\widetilde x_{it} = x_{it} - \bar x_i - \bar x_t + \bar x.
+$$
+
+Here $x_{it}=EU_i Post_t$. Regressing $\widetilde y$ on $\widetilde x$ gives the same coefficient as the regression with the full set of indicators.
+
+```{r manual-ols}
+y = gdpr$n_trackers
+x = gdpr$did
+
+y_within = y - ave(y, gdpr$site_id) -
+  ave(y, gdpr$period_id) + mean(y)
+x_within = x - ave(x, gdpr$site_id) -
+  ave(x, gdpr$period_id) + mean(x)
+
+X = as.matrix(x_within)
+Y = as.matrix(y_within)
+b_ols = solve(t(X) %*% X) %*% (t(X) %*% Y)
+uhat = as.numeric(Y - X %*% b_ols)
+
+c(lm = unname(b_lm), manual = as.numeric(b_ols))
+stopifnot(abs(b_lm - b_ols[1]) < 1e-10)
+stopifnot(max(abs(uhat - resid(model1))) < 1e-9)
+```
+
+### Two-way clustered standard error
+
+As in the lab's sandwich calculation, the variance combines regressor values and residuals. Clustering sums the scores within each publisher and each month before squaring them. Let $s_{it}=\widetilde x_{it}\hat u_{it}$. Then
+
+$$
+\widehat{Var}(\hat\delta) = c\,(\widetilde X'\widetilde X)^{-2}
+\left[\sum_i\left(\sum_t s_{it}\right)^2
++\sum_t\left(\sum_i s_{it}\right)^2-\sum_{it}s_{it}^2\right].
+$$
+
+The last term removes double counting at the publisher-month intersection, which contains one observation per cell. Publisher clustering permits within-publisher dependence over time; month clustering permits dependence across publishers within a month.
+
+To match the authors' `fixest` settings, I use $c=\frac{N-1}{N-2}\frac{G}{G-1}$, where $G=\min(J,T)$. Both sets of fixed effects are nested within the clustering dimensions, so the small-sample parameter count is 2 (the slope and intercept). This is an inference convention, not the number of coefficients in the dummy-variable regression. Table 9 uses a $t_{G-1}$ critical value.
+
+```{r manual-cluster}
+score = x_within * uhat
+publisher_score = tapply(score, gdpr$site_id, sum)
+month_score = tapply(score, gdpr$period_id, sum)
+
+B_publisher = sum(publisher_score^2)
+B_month = sum(month_score^2)
+B_intersection = sum(score^2)
+B = B_publisher + B_month - B_intersection
+
+G = min(J, T_periods)
+K_adjust = 2
+correction = ((N - 1) / (N - K_adjust)) * (G / (G - 1))
+V_cluster = correction * B / sum(x_within^2)^2
+se_cluster = sqrt(V_cluster)
+
+t_stat = as.numeric(b_ols) / se_cluster
+p_value = 2 * pt(-abs(t_stat), df = G - 1)
+critical_value = qt(0.975, df = G - 1)
+lower = as.numeric(b_ols) - critical_value * se_cluster
+upper = as.numeric(b_ols) + critical_value * se_cluster
+
+baseline = data.frame(Estimate = as.numeric(b_ols),
+                      SE = se_cluster, t = t_stat, p = p_value,
+                      Lower = lower, Upper = upper)
+knitr::kable(baseline, digits = 4, booktabs = TRUE)
+```
+
+```{r table9-comparison, echo=FALSE}
+table9 = data.frame(
+  Quantity = c("Treatment x Post", "95% CI lower", "95% CI upper",
+               "Observations", "R-squared"),
+  Published = c(-3.949, -7.082, -0.816, 9408, 0.744),
+  Replicated = c(b_ols[1], lower, upper, N, r_squared))
+table9_display = table9
+for (column in c("Published", "Replicated")) {
+  table9_display[[column]] = sprintf("%.3f", table9[[column]])
+  table9_display[4, column] = format(table9[4, column], big.mark = ",")
+}
+knitr::kable(table9_display, booktabs = TRUE)
+stopifnot(all(abs(table9$Published - table9$Replicated) < 0.0005))
+```
+
+The coefficient and confidence interval reproduce Table 9 at the reported precision. The estimate is a reduction of about four trackers relative to the counterfactual, with a two-way clustered standard error of `r sprintf("%.3f", se_cluster)` and $p=`r sprintf("%.3f", p_value)`$.
+
+## 4. Figure 5: Differences across categories
+
+For tracker categories, I keep the same publishers and change the dependent variable to the number of trackers in category $k$:
+
+$$
+Trackers^k_{it} = \alpha_i + \lambda_t
+  + \delta_k(EU_i \times Post_t) + u^k_{it}.
+$$
+
+For publisher types, I instead keep the total tracker count and estimate the model separately within each type. Every retained publisher still has 32 observations, so the same balanced-panel calculation applies.
+
+### Repeating the estimation steps
+
+The function below collects the calculation already shown above. Each call estimates one outcome on one sample. The later loops only change the outcome or sample; they do not change the econometric specification.
+
+```{r estimation-function}
+estimate_did = function(d, outcome) {
+  # Check the sample before removing the fixed effects.
+  n = nrow(d)
+  j = length(unique(d$site_id))
+  tt = length(unique(d$period_id))
+  stopifnot(n == j * tt, !anyNA(d[[outcome]]))
+  stopifnot(!anyDuplicated(d[c("site_id", "period_id")]))
+  stopifnot(length(unique(d$treated)) == 2)
+
+  # Remove publisher and month means.
+  y = d[[outcome]]
+  x = d$did
+  yw = y - ave(y, d$site_id) - ave(y, d$period_id) + mean(y)
+  xw = x - ave(x, d$site_id) - ave(x, d$period_id) + mean(x)
+
+  # OLS coefficient and residuals.
+  X = as.matrix(xw)
+  Y = as.matrix(yw)
+  b = as.numeric(solve(t(X) %*% X) %*% (t(X) %*% Y))
+  u = as.numeric(Y - X %*% b)
+
+  # Publisher + month - intersection score contributions.
+  score = xw * u
+  s_publisher = tapply(score, d$site_id, sum)
+  s_month = tapply(score, d$period_id, sum)
+  B = sum(s_publisher^2) + sum(s_month^2) - sum(score^2)
+  g = min(j, tt)
+  adjustment = ((n - 1) / (n - 2)) * (g / (g - 1))
+  variance = adjustment * B / sum(xw^2)^2
+  stopifnot(variance > 0)
+  se = sqrt(variance)
+  p = 2 * pt(-abs(b / se), df = g - 1)
+
+  # Figure 5 uses 1.96, rather than the Table 9 t critical value.
+  lower = b - 1.96 * se
+  upper = b + 1.96 * se
+  return(c(Estimate = b, SE = se, p = p,
+           Lower = lower, Upper = upper, N = n, Publishers = j))
+}
+```
+
+The Figure 5 intervals follow the authors' plotting code: estimate $\pm 1.96\times SE$. The reported $p$-values use $t_{G-1}$, with $G$ recalculated for each subsample. Thus, an interval that just excludes zero need not imply a $t$-based $p$-value below 0.05. These conventions are retained for replication.
+
+\newpage
+
+### A. Purpose and necessity
+
+```{r purpose-estimates}
+outcomes_purpose = c(
+  "n_trackers_broadly_essential",
+  "n_trackers_privacy_friendly_site_analytics",
+  "n_trackers_essential", "n_trackers_consent",
+  "n_trackers_cdn", "n_trackers_hosting",
+  "n_trackers_broadly_non_essential",
+  "n_trackers_advertising", "n_trackers_site_analytics",
+  "n_trackers_social_media", "n_trackers_comments",
+  "n_trackers_audio_video_player", "n_trackers_misc",
+  "n_trackers_customer_interaction", "n_trackers_unknown")
+
+labels_purpose = c(
+  "Essential", "Privacy-friendly analytics", "Tags/errors/performance",
+  "Consent", "Content delivery network", "Hosting", "Non-essential",
+  "Advertising", "Analytics", "Social media", "Comments",
+  "Audio/video", "Miscellaneous", "Customer interaction", "Unknown")
+
+results_purpose = matrix(NA, length(outcomes_purpose), 7)
+for (k in 1:length(outcomes_purpose)) {
+  results_purpose[k, ] = estimate_did(gdpr, outcomes_purpose[k])
+}
+colnames(results_purpose) = c("Estimate", "SE", "p", "Lower", "Upper",
+                             "N", "Publishers")
+rownames(results_purpose) = labels_purpose
+knitr::kable(results_purpose[, 1:5], digits = 3, booktabs = TRUE)
+```
+
+Essential trackers decline by about 1.19 and non-essential trackers by 2.76. Advertising trackers have a negative estimate of about 1.40, but the interval includes zero. Analytics trackers decline by about 0.87. A statistically insignificant estimate does not establish that the effect is zero.
+
+```{r plot-function, echo=FALSE}
+# A plotting helper only: all estimates are calculated above.
+plot_intervals = function(results, labels, title, label_size = 0.8) {
+  n = nrow(results)
+  position = n:1
+  limits = range(c(results[, "Lower"], results[, "Upper"], 0))
+  margin = 0.08 * diff(limits)
+  par(mar = c(4, 11, 2, 1))
+  plot(results[, "Estimate"], position, type = "n",
+       xlim = limits + c(-margin, margin), ylim = c(0.5, n + 0.5),
+       yaxt = "n", ylab = "", xlab = "DiD estimate and 95% interval",
+       main = title, bty = "n", cex.main = 0.95)
+  abline(h = position, col = "grey92")
+  abline(v = 0, lty = 2, col = "grey45")
+  segments(results[, "Lower"], position,
+           results[, "Upper"], position, lwd = 1.3, col = "#2878A0")
+  points(results[, "Estimate"], position, pch = 19, col = "#2878A0")
+  axis(2, at = position, labels = labels, las = 1,
+       tick = FALSE, cex.axis = label_size)
+}
+```
+
+```{r purpose-plot, echo=FALSE, fig.height=4.7}
+plot_intervals(results_purpose, labels_purpose, "A. Purpose and necessity")
+```
+
+### B. Personal-data collection and sharing
+
+```{r privacy-estimates}
+outcomes_privacy = c("n_trackers_do_not_collect_or_share_pii",
+  "n_trackers_collect_does_not_share_pii",
+  "n_trackers_collect_and_share_pii", "n_trackers_unknown_pii")
+labels_privacy = c("Not collecting PII", "Collecting, not sharing PII",
+                   "Collecting and sharing PII", "Unknown")
+
+results_privacy = matrix(NA, 4, 7)
+for (k in 1:4) {
+  results_privacy[k, ] = estimate_did(gdpr, outcomes_privacy[k])
+}
+colnames(results_privacy) = colnames(results_purpose)
+rownames(results_privacy) = labels_privacy
+knitr::kable(results_privacy[, 1:5], digits = 3, booktabs = TRUE)
+```
+
+PII denotes personally identifiable information. Trackers that collect but do not share PII decline by about 0.87, while those that collect and share PII decline by about 2.20. The estimate for trackers that do not collect PII is smaller and statistically insignificant. This reproduces the paper's finding that GDPR reduced privacy-invasive tracking. Comparing these separate estimates does not by itself test whether the effects differ statistically across categories.
+
+```{r privacy-plot, echo=FALSE, fig.height=2.5}
+plot_intervals(results_privacy, labels_privacy, "B. Personal-data practices")
+```
+
+### C. Publisher types
+
+```{r publisher-estimates}
+# First estimate news and non-news publishers separately.
+news = gdpr[gdpr$publisher_industry == "News Publishers", ]
+non_news = gdpr[gdpr$publisher_industry == "Non-News Publishers", ]
+result_news = estimate_did(news, "n_trackers")
+result_non_news = estimate_did(non_news, "n_trackers")
+
+# Then estimate each specific publisher type separately.
+publisher_types = c("News & Portals", "E-Commerce", "Recreation",
+                    "Business", "Entertainment", "Reference", "Adult")
+results_types = matrix(NA, length(publisher_types), 7)
+for (k in 1:length(publisher_types)) {
+  sample_k = gdpr[gdpr$site_category == publisher_types[k], ]
+  results_types[k, ] = estimate_did(sample_k, "n_trackers")
+}
+
+results_publishers = rbind(result_news, results_types[1, ],
+                          result_non_news, results_types[2:7, ])
+labels_publishers = c("News publishers", "News & portals",
+  "Non-news publishers", "E-commerce", "Recreation", "Business",
+  "Entertainment", "Reference", "Adult")
+colnames(results_publishers) = colnames(results_purpose)
+rownames(results_publishers) = labels_publishers
+knitr::kable(results_publishers[, c(1, 3, 4, 5, 6)],
+             digits = c(3, 3, 3, 3, 0), booktabs = TRUE)
+```
+
+News and News & Portals are the same 29-publisher subsample, and both rows appear in the original figure. Government is omitted as a separate regression because it contains only one publisher; that publisher remains in the full sample and the non-news group.
+
+Non-news publishers have a significant decline of about 6.33 trackers. The news estimate is positive but imprecise. Recreation has a large negative estimate, based on just seven publishers. For Business, the normal-based plotted interval excludes zero, but the $t$-based $p$-value is `r sprintf("%.5f", results_publishers["Business", "p"])`, just above 0.05.
+
+The original Figure 5 footnote reports 198 non-news publishers and 6,328 observations. The supplied data and the authors' subgroup specification instead imply **265 non-news publishers and 8,480 observations**. I report the actual estimation sample. The resulting coefficient still reproduces the published estimate of $-6.328$.
+
+```{r publisher-plot, echo=FALSE, fig.height=3.6}
+plot_intervals(results_publishers, labels_publishers, "C. Publisher types")
+```
+
+### D. Tracker-provider size
+
+```{r provider-estimates}
+outcomes_size = c(
+  "n_trackers_from_high_market_share_providers_pre_post_GDPR",
+  "n_trackers_from_low_market_share_providers_pre_post_GDPR")
+labels_size = c("High market share", "Low market share")
+
+results_size = matrix(NA, 2, 7)
+for (k in 1:2) {
+  results_size[k, ] = estimate_did(gdpr, outcomes_size[k])
+}
+colnames(results_size) = colnames(results_purpose)
+rownames(results_size) = labels_size
+knitr::kable(results_size[, 1:5], digits = 3, booktabs = TRUE)
+```
+
+These outcomes count trackers supplied by high- and low-market-share providers, using the authors' supplied pre/post provider classifications. They do not count providers or directly measure a concentration index. High-market-share providers' trackers decline by about 2.36. The low-market-share estimate is about $-1.59$, with an interval including zero.
+
+```{r provider-plot, echo=FALSE, fig.height=2.1}
+plot_intervals(results_size, labels_size, "D. Tracker-provider size")
+```
+
+## 5. Comparison with the published results
+
+Table 9 matches at the paper's three-decimal precision. The following comparison uses all 11 Figure 5 estimates and intervals stated numerically in Section 5.2.4 (p. 63). The other Figure 5 rows are reported above, but their exact numerical values are not tabulated in the paper's results text.
+
+```{r published-comparison, echo=FALSE}
+reported = data.frame(
+  Result = c("Essential", "Non-essential", "Hosting", "CDN",
+    "Analytics", "Social media", "Collecting PII", "Collecting/sharing PII",
+    "Non-news", "Recreation", "High market share"),
+  Published = c(-1.192, -2.757, -0.305, -0.792, -0.873, -0.217,
+                -0.874, -2.201, -6.328, -13.551, -2.360),
+  Lower = c(-1.961, -5.097, -0.485, -1.268, -1.271, -0.382,
+            -1.664, -3.633, -8.963, -20.843, -3.783),
+  Upper = c(-0.422, -0.417, -0.125, -0.316, -0.476, -0.052,
+            -0.084, -0.770, -3.694, -6.260, -0.937))
+replicated = rbind(results_purpose[c(1, 7, 6, 5, 9, 10), ],
+                   results_privacy[c(2, 3), ],
+                   results_publishers[c(3, 5), ], results_size[1, ])
+reported$Replicated = replicated[, "Estimate"]
+reported$Difference = reported$Replicated - reported$Published
+stopifnot(all(abs(reported$Difference) < 0.0005))
+stopifnot(all(abs(replicated[, "Lower"] - reported$Lower) < 0.0005))
+stopifnot(all(abs(replicated[, "Upper"] - reported$Upper) < 0.0005))
+knitr::kable(reported[, c("Result", "Published", "Replicated", "Difference")],
+             digits = 4, booktabs = TRUE)
+```
+
+All 11 coefficients and their confidence intervals agree within rounding. As a separate implementation check, the code below compares every Figure 5 coefficient to an OLS regression with publisher and month indicators. This checks the within-transformation calculation, rather than adding an alternative specification.
+
+```{r validate-estimates, echo=FALSE}
+# Independent dummy-variable OLS checks for every Figure 5 row.
+all_outcomes = c(outcomes_purpose, outcomes_privacy, outcomes_size)
+all_counts = rbind(results_purpose, results_privacy, results_size)
+lm_difference = numeric(length(all_outcomes))
+for (k in 1:length(all_outcomes)) {
+  d = gdpr
+  d$outcome = d[[all_outcomes[k]]]
+  m = lm(outcome ~ did + factor(site_id) + factor(period_id), data = d)
+  lm_difference[k] = unname(coef(m)["did"]) - all_counts[k, "Estimate"]
+}
+group_samples = list(news, news, non_news)
+for (k in 2:7) {
+  group_samples[[length(group_samples) + 1]] =
+    gdpr[gdpr$site_category == publisher_types[k], ]
+}
+group_difference = numeric(length(group_samples))
+for (k in 1:length(group_samples)) {
+  m = lm(n_trackers ~ did + factor(site_id) + factor(period_id),
+         data = group_samples[[k]])
+  group_difference[k] = unname(coef(m)["did"]) -
+    results_publishers[k, "Estimate"]
+}
+max_difference = max(abs(c(lm_difference, group_difference)))
+stopifnot(max_difference < 1e-9)
+```
+
+All 30 Figure 5 rows pass this check (maximum absolute coefficient difference: `r format(max_difference, scientific=TRUE, digits=2)`).
+
+\newpage
+
+## 6. Identification diagnostics
+
+### A. Parallel trends
+
+I extend the replication to the monthly specification in the authors' Figure 8. Instead of one post-GDPR interaction, I estimate a separate treated-group coefficient for each month, omitting April 2018:
+
+$$
+Trackers_{it} = \alpha_i + \lambda_t +
+\sum_{s\ne12}\beta_s EU_i 1\{t=s\} + u_{it}.
+$$
+
+Each coefficient is the treated-control gap in month $s$ minus that gap in April 2018. Parallel trends would imply no systematic change in the untreated gap. The 11 pre-treatment coefficients provide evidence relevant to that assumption, although they cannot establish what the untreated gap would have been after GDPR.
+
+```{r event-design}
+# April 2018 is period 12; May 2018 is period 13.
+reference = 12
+months = sort(unique(gdpr$period_id))
+event_months = months[months != reference]
+event_X = matrix(0, N, length(event_months))
+
+# Construct one treatment-month interaction for every other month.
+for (k in 1:length(event_months)) {
+  event_X[, k] = gdpr$treated *
+    as.integer(gdpr$period_id == event_months[k])
+}
+colnames(event_X) = paste0("month_", event_months)
+event_X_raw = event_X
+
+# Remove publisher and month fixed effects from each regressor.
+for (k in 1:ncol(event_X)) {
+  x_k = event_X[, k]
+  event_X[, k] = x_k - ave(x_k, gdpr$site_id) -
+    ave(x_k, gdpr$period_id) + mean(x_k)
+}
+event_y = gdpr$n_trackers
+event_y = event_y - ave(event_y, gdpr$site_id) -
+  ave(event_y, gdpr$period_id) + mean(event_y)
+
+# Estimate all 31 monthly coefficients together.
+event_bread = solve(t(event_X) %*% event_X)
+event_b = event_bread %*% (t(event_X) %*% event_y)
+event_u = as.numeric(event_y - event_X %*% event_b)
+```
+
+The coefficient calculation is the multivariate version of the within regression used for Table 9. The variance calculation must now retain covariances between months to support a joint test.
+
+```{r event-covariance}
+# Each row is the vector of scores for one observation.
+event_score = event_X * event_u
+score_publisher = rowsum(event_score, gdpr$site_id)
+score_month = rowsum(event_score, gdpr$period_id)
+
+B_publisher_event = t(score_publisher) %*% score_publisher
+B_month_event = t(score_month) %*% score_month
+B_cell_event = t(event_score) %*% event_score
+
+# The authors' two-way convention: 31 slopes plus an intercept.
+K_event = ncol(event_X) + 1
+adjust_event = ((N - 1) / (N - K_event)) *
+  (T_periods / (T_periods - 1))
+V_event_two_way = adjust_event * event_bread %*%
+  (B_publisher_event + B_month_event - B_cell_event) %*%
+  event_bread
+V_event_two_way = (V_event_two_way + t(V_event_two_way)) / 2
+
+# A covariance matrix must be positive semidefinite.
+event_eigenvalues = eigen(V_event_two_way, symmetric = TRUE)$values
+covariance_check = data.frame(
+  Minimum_eigenvalue = min(event_eigenvalues),
+  Negative_eigenvalues = sum(event_eigenvalues < -1e-8),
+  Negative_variances = sum(diag(V_event_two_way) < 0))
+knitr::kable(covariance_check, digits = 3, booktabs = TRUE)
+```
+
+**Inference issue.** The raw two-way covariance matrix is indefinite, with negative diagonal entries. In this saturated monthly specification, the monthly score sums are essentially zero. Subtracting the intersection component from the publisher component therefore produces an invalid covariance estimate. This issue concerns the event-study standard errors, not the OLS coefficients or the previously replicated Table 9.
+
+`fixest` can repair indefinite matrices by changing their eigenvalues. Such a repair does not resolve the underlying inference problem; in particular, inverting an almost singular repaired matrix can make a joint test unstable. I report the raw covariance diagnostic and do not treat a mechanically repaired Wald statistic as valid evidence about pre-trends.
+
+For the plot and joint test below, I use **publisher-clustered inference**. This is an explicit departure from the authors' Figure 8 inference settings. It allows dependence within publishers over time, but assumes independence across publishers after conditioning on month effects. It does not protect against remaining cross-publisher dependence. The plot therefore replicates the event-study coefficients, while its intervals use this stated alternative.
+
+```{r event-publisher-inference}
+# Month effects are not nested within publisher clusters.
+# Count 31 slopes and 32 month/intercept parameters, excluding
+# publisher effects nested within the publisher clusters.
+K_publisher = ncol(event_X) + T_periods
+adjust_publisher = ((N - 1) / (N - K_publisher)) * (J / (J - 1))
+V_event_publisher = adjust_publisher * event_bread %*%
+  B_publisher_event %*% event_bread
+V_event_publisher = (V_event_publisher + t(V_event_publisher)) / 2
+stopifnot(min(eigen(V_event_publisher, symmetric = TRUE)$values) > 0)
+
+event_se = sqrt(diag(V_event_publisher))
+event_critical = qt(0.975, df = J - 1)
+event_results = data.frame(
+  Period = event_months,
+  Estimate = as.numeric(event_b), SE = event_se,
+  Lower = as.numeric(event_b) - event_critical * event_se,
+  Upper = as.numeric(event_b) + event_critical * event_se)
+
+# Add the omitted month for plotting. It has no estimated interval.
+event_results = rbind(event_results,
+  data.frame(Period = reference, Estimate = 0, SE = NA,
+             Lower = NA, Upper = NA))
+event_results = event_results[order(event_results$Period), ]
+month_dates = gdpr$date[match(event_results$Period, gdpr$period_id)]
+event_results$Month = as.character(month_dates)
+```
+
+```{r event-plot, echo=FALSE, fig.height=3.8}
+plot_event = function() {
+  d = event_results
+  dates = as.Date(d$Month)
+  par(mar = c(4, 4, 2, 1))
+  plot(dates, d$Estimate, type = "n",
+       ylim = range(c(d$Lower, d$Upper), na.rm = TRUE),
+       xlab = "Month", ylab = "Difference relative to April 2018",
+       main = "Event study: publisher-clustered 95% intervals", bty = "l",
+       cex.main = 0.9)
+  abline(h = 0, col = "grey50", lty = 2)
+  abline(v = as.Date("2018-05-01"), col = "grey50", lty = 3)
+  segments(dates, d$Lower, dates, d$Upper, col = "#2878A0")
+  lines(dates, d$Estimate, col = "#2878A0")
+  points(dates, d$Estimate, pch = 19, col = "#2878A0")
+  points(dates[d$Period == reference], 0, pch = 21, bg = "white",
+         cex = 1.2)
+}
+plot_event()
+```
+
+The vertical line marks May 2018. The open circle is the omitted April 2018 coefficient, normalized to zero. The intervals are pointwise, not simultaneous confidence bands.
+
+### Joint test of the pre-treatment coefficients
+
+The null is $H_0:\beta_1=\cdots=\beta_{11}=0$. Using the publisher-clustered covariance submatrix, I calculate
+
+$$
+F=\frac{1}{11}\hat\beta_{pre}'
+\widehat V_{pre}^{-1}\hat\beta_{pre},
+$$
+
+and use an approximate $F_{11,293}$ reference distribution. This joint test is an additional diagnostic; the authors' Figure 8 code does not itself report it.
+
+```{r pretrend-test}
+pre_index = which(event_months < reference)
+b_pre = event_b[pre_index, , drop = FALSE]
+V_pre = V_event_publisher[pre_index, pre_index]
+q = length(pre_index)
+wald_pre = as.numeric(t(b_pre) %*% solve(V_pre) %*% b_pre)
+F_pre = wald_pre / q
+p_pre = pf(F_pre, df1 = q, df2 = J - 1, lower.tail = FALSE)
+pretrend_test = data.frame(F = F_pre, df1 = q, df2 = J - 1,
+                          p = p_pre)
+knitr::kable(pretrend_test, digits = 4, booktabs = TRUE)
+```
+
+The test gives $F=`r sprintf("%.3f", F_pre)`$ and $p=`r sprintf("%.3f", p_pre)`$. At 5%, I do not reject the joint null. Earlier pre-period gaps are roughly 1.5--2.5 trackers above April 2018, and the gap narrows immediately before GDPR. This is not proof of parallel trends: the test may have limited power, and the inference assumes independent publisher clusters. More importantly, the sample already excludes 60 controls selected on their pre-treatment trends. The diagnostic is conditional on that selection and does not validate it.
+
+```{r validate-event, include=FALSE}
+# Check coefficients against a separate regression with dummy FEs.
+event_lm = lm(gdpr$n_trackers ~ event_X_raw +
+                factor(gdpr$site_id) + factor(gdpr$period_id))
+event_lm_b = coef(event_lm)[2:(ncol(event_X) + 1)]
+stopifnot(max(abs(event_lm_b - event_b)) < 1e-9)
+
+# Independent balanced-panel check: group differences in changes
+# from April 2018 reproduce both coefficients and publisher variance.
+site_ids = sort(unique(gdpr$site_id))
+changes = matrix(NA, J, length(event_months))
+site_treated = numeric(J)
+for (i in 1:J) {
+  d = gdpr[gdpr$site_id == site_ids[i], ]
+  site_treated[i] = d$treated[1]
+  changes[i, ] = d$n_trackers[match(event_months, d$period_id)] -
+    d$n_trackers[d$period_id == reference]
+}
+difference_b = colMeans(changes[site_treated == 1, ]) -
+  colMeans(changes[site_treated == 0, ])
+V_changes = matrix(0, ncol(changes), ncol(changes))
+for (g in 0:1) {
+  changes_g = changes[site_treated == g, ]
+  ng = nrow(changes_g)
+  V_changes = V_changes + (ng - 1) / ng^2 * cov(changes_g)
+}
+V_changes = adjust_publisher * V_changes
+stopifnot(max(abs(difference_b - event_b)) < 1e-9)
+stopifnot(max(abs(V_changes - V_event_publisher)) < 1e-9)
+```
+
+### B. SUTVA and location-specific comparisons
+
+SUTVA requires that each unit's potential outcome be well-defined under its assigned treatment and not depend on other units' assignments. In this setting, the main concern is contamination of the comparison group: GDPR could change tracking outside the EU through publishers' global policies or common tracker providers. A common implementation date does not by itself establish SUTVA, and differences in publishers' responses are not themselves a violation.
+
+I replicate the three location-specific comparisons in the authors' Table 19. The additional data distinguish **publisher designation** from **user location**. Each observation is a publisher-user-location instance in one month. The supplied treatment indicator equals one for EU users or for an EU-designated publisher, and zero for US users visiting non-EU publishers.
+
+```{r load-location-data}
+location = as.data.frame(readRDS(
+  "../data/eu_us_sites_trackers_panel.rds"))
+location$publisher_id = location$site_id
+# The fixed effect and clustering unit is the publisher-location pair.
+location$site_id = location$site_instance_id
+location$treated = as.numeric(as.character(
+  location$is_treated_target_audience))
+location$post = as.numeric(as.character(location$post_GDPR))
+location$did = location$treated * location$post
+
+stopifnot(nrow(location) == 12348)
+stopifnot(!anyDuplicated(location[c("site_id", "period_id")]))
+stopifnot(all(table(location$site_id) == 21))
+stopifnot(all(location$treated == as.integer(
+  location$country == "eu" | location$target_audience == "EU")))
+
+# Four cells defined by user location and publisher designation.
+cell1 = location[location$country == "eu" &
+                   location$target_audience == "EU", ]
+cell2 = location[location$country == "us" &
+                   location$target_audience == "EU", ]
+cell3 = location[location$country == "eu" &
+                   location$target_audience == "Non-EU", ]
+cell4 = location[location$country == "us" &
+                   location$target_audience == "Non-EU", ]
+
+cell_summary = data.frame(
+  Cell = 1:4, Users = c("EU", "US", "EU", "US"),
+  Publisher = c("EU", "EU", "Non-EU", "Non-EU"),
+  Instances = c(nrow(cell1), nrow(cell2), nrow(cell3),
+                nrow(cell4)) / 21,
+  Treated = c(1, 1, 1, 0))
+knitr::kable(cell_summary, booktabs = TRUE)
+```
+
+This panel has 294 publishers, each observed for both user locations, over April 2018--December 2019. Its supplied classifications contain 66 EU and 228 non-EU publishers, versus 67 and 227 in the main panel. I preserve the location panel's definitions to reproduce the authors' comparisons. It has only **one pre-GDPR month**, so pre-treatment trends cannot be assessed within this panel.
+
+```{r spillover-estimates}
+# Each comparison uses US users on non-EU publishers as its control.
+comparison1 = rbind(cell1, cell4)
+comparison2 = rbind(cell3, cell4)
+comparison3 = rbind(cell2, cell4)
+
+# Reuse the scalar DiD calculation, now with instance fixed effects.
+spillover = rbind(
+  estimate_did(comparison1, "n_trackers"),
+  estimate_did(comparison2, "n_trackers"),
+  estimate_did(comparison3, "n_trackers"))
+
+# Table 19, unlike Figure 5, uses t-based confidence intervals.
+critical_location = qt(0.975, df = 21 - 1)
+spillover[, "Lower"] = spillover[, "Estimate"] -
+  critical_location * spillover[, "SE"]
+spillover[, "Upper"] = spillover[, "Estimate"] +
+  critical_location * spillover[, "SE"]
+colnames(spillover)[7] = "Instances"
+rownames(spillover) = c("Cell 1 vs. 4", "Cell 3 vs. 4", "Cell 2 vs. 4")
+knitr::kable(spillover[, c("Estimate", "SE", "p", "Lower", "Upper", "N")],
+             digits = c(3, 3, 5, 3, 3, 0), booktabs = TRUE)
+```
+
+All three models use publisher-location-instance and month fixed effects, with two-way clustering by those same dimensions. They use 21 months and a $t_{20}$ reference distribution. The paired EU/US observations of a publisher are separate clusters, following the authors' code; this does not fully accommodate residual dependence between those two instances beyond the month-cluster component.
+
+The comparisons have different interpretations:
+
+- **Cell 1 versus 4:** EU users on EU publishers versus US users on non-EU publishers. The estimate is `r sprintf("%.3f", spillover[1, "Estimate"])`, reproducing the paper's reported $-2.922$ for its least-exposed control comparison. This supports a negative tracking effect when both publisher and user location distinguish the groups.
+- **Cell 3 versus 4:** EU versus US users on non-EU publishers. The estimate is `r sprintf("%.3f", spillover[2, "Estimate"])`. This is consistent with geographically differentiated tracking. EU users on non-EU publishers can be directly exposed to GDPR, so this result is not by itself evidence of interference between otherwise untreated units.
+- **Cell 2 versus 4:** US users on EU versus non-EU publishers. The estimate is `r sprintf("%.3f", spillover[3, "Estimate"])`, with $p=`r sprintf("%.3f", spillover[3, "p"])`$. This comparison does not detect a differential change in tracking of US users on EU publishers. Its interval still permits both positive and negative effects.
+
+These are **diagnostics relevant to SUTVA**, not a joint statistical test that SUTVA holds. Global changes affecting the control cell could remain undetected. The one-month baseline also makes the comparisons sensitive to April 2018 conditions. I therefore interpret them as evidence about the location of the tracking response, with the no-spillover assumption still required for a causal interpretation.
+
+```{r validate-spillovers, include=FALSE}
+location_samples = list(comparison1, comparison2, comparison3)
+for (k in 1:3) {
+  d = location_samples[[k]]
+  m = lm(n_trackers ~ did + factor(site_id) + factor(period_id), data = d)
+  stopifnot(abs(coef(m)["did"] - spillover[k, "Estimate"]) < 1e-9)
+  means = tapply(d$n_trackers, list(d$treated, d$post), mean)
+  b_means = (means[2, 2] - means[2, 1]) -
+    (means[1, 2] - means[1, 1])
+  stopifnot(abs(b_means - spillover[k, "Estimate"]) < 1e-9)
+}
+stopifnot(abs(spillover[1, "Estimate"] - (-2.922)) < 0.0005)
+```
+
+## 7. Conclusions and limitations
+
+The replication recovers the main finding: GDPR is associated with about four fewer trackers per EU publisher relative to the counterfactual, a reduction of `r sprintf("%.2f", abs(percent_effect))`%. Tracking still increases in absolute terms. The category results show reductions in essential and non-essential trackers and in trackers that collect or share personal information. The effect on advertising trackers is imprecisely estimated. The publisher and provider results also reproduce the paper's reported pattern. The publisher-clustered joint pre-trend test does not reject at 5%, but the event study reveals an invalid raw two-way covariance matrix, so its inference requires an explicit departure from the authors' settings. The location-specific comparisons recover the negative effect for EU users on EU publishers and do not detect a differential change for US users on EU publishers; they do not establish SUTVA.
+
+These results are conditional on the authors' prepared sample. Removing control publishers based on their pre-treatment outcomes makes the selection process important for interpreting parallel trends. The released materials do not provide a complete executable rule for that step. Treatment and privacy classifications are also taken as supplied, including information collected after the 2017--2019 outcome period.
+
+Several publisher-type regressions have few publishers, so their clustered inference should be interpreted cautiously. Finally, significance in one category and insignificance in another is not a formal test of a difference between their effects. The replication reproduces separate category estimates and does not add such tests.
+
+```{r save-results, include=FALSE}
+# Save machine-readable results alongside the report.
+write.csv(descriptives, "../output/descriptives.csv", row.names = FALSE)
+write.csv(monthly, "../output/monthly_trends.csv", row.names = FALSE)
+write.csv(baseline, "../output/table9.csv", row.names = FALSE)
+write.csv(table9, "../output/table9_comparison.csv", row.names = FALSE)
+write.csv(reported, "../output/published_comparison.csv", row.names = FALSE)
+figure5 = data.frame(
+  Panel = c(rep("Purpose and necessity", 15), rep("Privacy", 4),
+            rep("Publisher type", 9), rep("Provider size", 2)),
+  Outcome = c(labels_purpose, labels_privacy, labels_publishers, labels_size),
+  rbind(results_purpose, results_privacy, results_publishers, results_size),
+  row.names = NULL)
+write.csv(figure5, "../output/figure5.csv", row.names = FALSE)
+
+# Standalone four-panel version of the replicated Figure 5.
+pdf("../output/figure5.pdf", width = 8.5, height = 13)
+layout(matrix(1:4, ncol = 1), heights = c(5.1, 2.3, 3.6, 2))
+plot_intervals(results_purpose, labels_purpose, "A. Purpose and necessity", 0.8)
+plot_intervals(results_privacy, labels_privacy, "B. Personal-data practices", 0.8)
+plot_intervals(results_publishers, labels_publishers, "C. Publisher types", 0.8)
+plot_intervals(results_size, labels_size, "D. Tracker-provider size", 0.8)
+dev.off()
+write.csv(event_results, "../output/event_study.csv", row.names = FALSE)
+write.csv(pretrend_test, "../output/pretrend_test.csv", row.names = FALSE)
+write.csv(covariance_check, "../output/event_covariance_check.csv",
+          row.names = FALSE)
+write.csv(V_event_two_way, "../output/event_covariance_two_way.csv")
+write.csv(V_event_publisher, "../output/event_covariance_publisher.csv")
+write.csv(data.frame(Comparison = rownames(spillover), spillover,
+                     row.names = NULL),
+          "../output/spillover_comparisons.csv", row.names = FALSE)
+write.csv(cell_summary, "../output/location_cells.csv", row.names = FALSE)
+pdf("../output/event_study.pdf", width = 8, height = 4.5)
+plot_event()
+dev.off()
+capture.output(sessionInfo(), file = "../output/session_info.txt")
+writeLines(c("Panel dimensions and unique keys: PASS",
+             "Manual OLS versus dummy-variable OLS: PASS",
+             "Table 9 published precision: PASS",
+             "11 Figure 5 published coefficients and intervals: PASS",
+             "All 30 Figure 5 rows versus dummy-variable OLS: PASS",
+             "Event-study coefficients versus dummy OLS and cell means: PASS",
+             "Publisher covariance versus group-change covariance: PASS",
+             "Pre-trend covariance positive definite: PASS",
+             "Raw two-way event covariance indefinite: FLAGGED",
+             "Three location comparisons versus dummy OLS and means: PASS",
+             "Cell 1 vs. 4 published coefficient: PASS",
+             paste("Maximum Figure 5 coefficient difference:", max_difference)),
+           "../output/validation.txt")
+```
+
+## References
+
+Miller, K. M., Lukic, K., & Skiera, B. (2026). The impact of the General Data Protection Regulation (GDPR) on online tracking. *International Journal of Research in Marketing, 43*(1), 48--70. [doi:10.1016/j.ijresmar.2025.03.002](https://doi.org/10.1016/j.ijresmar.2025.03.002).
+
+Authors' [replication repository](https://github.com/karlolukic/impact-of-GDPR-on-online-tracking), commit `4f0cf00` (March 16, 2025). Data, model specifications, and confidence-interval conventions are taken from this version.
+
+Bergé, L. [On standard errors](https://lrberge.github.io/fixest/articles/standard_errors.html), `fixest` documentation. Used to clarify the clustered-variance and small-sample correction conventions; estimation here is implemented in base R.
+
+The `fixest` [variance-covariance documentation](https://lrberge.github.io/fixest/reference/vcov.fixest.html) describes its eigenvalue repair for indefinite covariance estimates.
+
+STAT 5200 lab notes, especially Lab 2 (OLS and matrix calculations), Lab 3 (sandwich variance), and Lab 7 (stepwise estimation functions).

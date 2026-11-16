@@ -1,0 +1,12 @@
+Panel dimensions and unique keys: PASS
+Manual OLS versus dummy-variable OLS: PASS
+Table 9 published precision: PASS
+11 Figure 5 published coefficients and intervals: PASS
+All 30 Figure 5 rows versus dummy-variable OLS: PASS
+Event-study coefficients versus dummy OLS and cell means: PASS
+Publisher covariance versus group-change covariance: PASS
+Pre-trend covariance positive definite: PASS
+Raw two-way event covariance indefinite: FLAGGED
+Three location comparisons versus dummy OLS and means: PASS
+Cell 1 vs. 4 published coefficient: PASS
+Maximum Figure 5 coefficient difference: 2.59614552078347e-12

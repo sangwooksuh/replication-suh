@@ -1,0 +1,172 @@
+\documentclass[aspectratio=169,12pt]{beamer}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,booktabs,amsmath,graphicx}
+\definecolor{ink}{HTML}{202B33}
+\definecolor{accent}{HTML}{28648B}
+\definecolor{muted}{HTML}{58656F}
+\setbeamercolor{normal text}{fg=ink,bg=white}
+\setbeamercolor{structure}{fg=accent}
+\setbeamercolor{frametitle}{fg=ink}
+\setbeamerfont{frametitle}{size=\large,series=\bfseries}
+\setbeamerfont{title}{size=\LARGE,series=\bfseries}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize item}{\color{accent}\small\textbullet}
+\setbeamersize{text margin left=9mm,text margin right=9mm}
+\setbeamertemplate{footline}{\hfill\color{muted}\scriptsize\insertframenumber\hspace{9mm}\vspace{3mm}}
+\setlength{\parskip}{5pt}
+\setlength{\tabcolsep}{4pt}
+\newcommand{\noteText}[1]{{\scriptsize\color{muted}#1\par}}
+\newcommand{\takeaway}[1]{{\color{accent}\bfseries#1\par}}
+\input{output/presentation/numbers.tex}
+\title{The Impact of GDPR on Online Tracking}
+\author{Sangwook Suh}
+\date{STAT 5200\\Replication Project}
+\begin{document}
+
+\begin{frame}[plain]
+\vspace{7mm}
+\resizebox{\textwidth}{!}{\usebeamerfont{title}\inserttitle}\par
+\vspace{6mm}
+{\large\insertauthor\par}
+{\color{muted}\insertdate\par}
+\vspace{7mm}
+{\small
+Miller, K. M., Lukic, K., \& Skiera, B. (2026).\par
+\textit{International Journal of Research in Marketing}.\par}
+\vfill
+
+\end{frame}
+
+\begin{frame}{Background: GDPR and online tracking}
+\begin{itemize}\setlength{\itemsep}{2mm}
+\item Trackers support advertising, analytics, and website services, often using personal data.
+\item GDPR (General Data Protection Regulation) protects personal data and requires a lawful basis for processing, such as consent.
+% Territorial scope: GDPR Article 3 and EDPB Guidelines 3/2018.
+% https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng/
+\item Firms with an EU establishment: processing linked to that establishment is covered, including data of users outside the EU.
+\item Firms without an EU establishment: covered when offering goods or services to people in the EU or monitoring their behavior there. Location, not citizenship, matters.
+\end{itemize}
+\vspace{4mm}
+\takeaway{Did this change how much publishers track users?}
+
+\end{frame}
+
+\begin{frame}{Three research questions}
+\large
+{\color{accent}R1}\quad Did GDPR reduce the total number of trackers?
+
+\vspace{5mm}
+{\color{accent}R2}\quad Did the effect differ by type of tracker?
+
+\vspace{5mm}
+{\color{accent}R3}\quad Did the effect differ by type of publisher or tracking provider?
+\end{frame}
+
+\begin{frame}{R1 design: Difference-in-Differences}
+\begin{itemize}\setlength{\itemsep}{2mm}
+\item 294 publishers: 67 EU and 227 non-EU.
+\item May 2017--December 2019: 12 pre- and 20 post-treatment months.
+\item All treated publishers switch in May 2018: no staggered adoption.
+\end{itemize}
+\vspace{2mm}
+\[
+Trackers_{it}=\alpha_i+\lambda_t+\delta(EU_i\times Post_t)+u_{it}
+\]
+\noteText{$\alpha_i$: publisher effects. \quad $\lambda_t$: month effects.\\
+$\delta$: ATT, averaged across post-GDPR months.}
+\vspace{2mm}
+\takeaway{Identification requires parallel trends and no control group contamination.}
+
+\end{frame}
+
+\begin{frame}{R1 parallel trends: levels and event study}
+\centering
+\includegraphics[width=\textwidth,height=3.05cm,keepaspectratio]{output/presentation/monthly_trends.pdf}\par
+\vspace{1mm}
+\includegraphics[width=\textwidth,height=3.05cm,keepaspectratio]{output/presentation/event_study.pdf}\par
+\end{frame}
+
+\begin{frame}{R1 SUTVA: location comparisons give partial evidence}
+
+\includegraphics[width=\textwidth,height=3.65cm,keepaspectratio]{output/presentation/locations.pdf}\par
+\begin{itemize}\small\setlength{\itemsep}{1mm}
+\item EU users show reductions.
+\item US users on EU publishers show no detected differential change.
+\end{itemize}
+
+\end{frame}
+
+\begin{frame}{R1: about four fewer trackers per EU publisher}
+\begin{center}
+\small\input{output/presentation/main_table.tex}
+\end{center}
+\vspace{2mm}
+{\small GDPR reduced trackers per EU publisher by \EffectMagnitude\ on average, or \PercentEffect\% below the no-GDPR counterfactual.\par}
+\vspace{2mm}
+\takeaway{Tracking grew in both groups, but grew less in the EU.}
+
+\end{frame}
+
+\begin{frame}{R2: reductions in essential and non-essential trackers}
+\centering
+\includegraphics[width=\textwidth,height=3.65cm,keepaspectratio]{output/presentation/purpose.pdf}\par
+\vspace{1mm}
+{\small\input{output/presentation/purpose_table.tex}\par}
+\vspace{1mm}
+
+
+\end{frame}
+
+\begin{frame}{R2: fewer trackers that collect or share personal data}
+\includegraphics[width=\textwidth,height=3.65cm,keepaspectratio]{output/presentation/privacy.pdf}\par
+\begin{center}
+\small\input{output/presentation/privacy_table.tex}
+\end{center}
+
+\end{frame}
+
+\begin{frame}{R3: publisher estimates vary substantially}
+\centering
+\includegraphics[width=\textwidth,height=3.0cm,keepaspectratio]{output/presentation/publishers.pdf}\par
+{\small\input{output/presentation/publisher_table.tex}\par}
+\vspace{2mm}
+\begin{itemize}\small\setlength{\itemsep}{1mm}
+\item News: positive but insignificant, no detectable reduction in tracking
+\item The authors link continued news tracking to content and advertising monetization (Section 6, Tables 11--12).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{R3: a reduction among large tracker providers}
+\centering
+\includegraphics[width=\textwidth,height=2.9cm,keepaspectratio]{output/presentation/providers.pdf}\par
+{\small\input{output/presentation/provider_table.tex}\par}
+\vspace{2mm}
+\begin{itemize}\small\setlength{\itemsep}{1mm}
+\item The paper views fewer trackers from large providers as an intended policy outcome, without increased concentration (Table 12).
+\item The mechanism remains unresolved (Section 7). Tracker counts alone do not establish changes in concentration.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Conclusion}
+\begin{itemize}\setlength{\itemsep}{4mm}
+\item \textbf{Main result reproduced:} $\MainEffect$ trackers, or \PercentEffect\% below the counterfactual.
+\item \textbf{Category results reproduced:} reductions include trackers that collect or share personal information.
+\item \textbf{Causal interpretation remains conditional:} pre-trend-based sample selection and possible spillovers matter.
+\end{itemize}
+\vfill
+
+\end{frame}
+
+\begin{frame}{References}
+\textbf{Reproduced study}\par
+Miller, K. M., Lukic, K., \& Skiera, B. (2026).
+The impact of the General Data Protection Regulation (GDPR) on online tracking.
+\textit{International Journal of Research in Marketing, 43}(1), 48--70.\par
+\href{https://doi.org/10.1016/j.ijresmar.2025.03.002}{\color{accent}doi:10.1016/j.ijresmar.2025.03.002}
+
+\vspace{6mm}
+\textbf{Authors' replication repository}\par
+\href{https://github.com/karlolukic/impact-of-GDPR-on-online-tracking}{\color{accent}\small github.com/karlolukic/impact-of-GDPR-on-online-tracking}
+\end{frame}
+
+\end{document}
